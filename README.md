@@ -1,62 +1,80 @@
-# eBay iPhone price analysis
+# eBay iPhone Price Analysis
 
-Updatable MAD (Median Absolute Deviation) filter ---> mean price for eBay iPhone listing prices collected by a
-separate scraper. Raw data remains in Google Cloud Storage; this repository does
-not store credentials or scraped snapshots.
+Works out what second-hand iPhones are *actually* selling for on eBay UK. It takes the listings
+collected by my [eBay scraper](https://github.com/luke-malone/ebay-price-scraper), cleans them,
+removes silly outliers (like a £1 "iPhone" that's really just a box) and estimates a fair price for
+each model, storage size and colour. There's also an interactive Streamlit dashboard to explore the data.
 
-## Setup
+**Tech:** Python · pandas · Streamlit · Plotly · Google Cloud Storage · Docker · Cloud Run
 
-Python 3.12+ and [Application Default Credentials](https://cloud.google.com/docs/authentication/provide-credentials-adc#local-dev)
-are required.
+## How it works
+
+```
+Cloud Storage (scraper runs) ──▶ load_data.py ──▶ cleaning.py ──▶ mad.py / analysis.py ──▶ report + dashboard
+```
+
+1. **Load** – reads every scraper run saved in the Cloud Storage bucket.
+2. **Clean** – drops duplicates, non-phones and listings that can't be used, and records *why* each one was dropped.
+3. **Remove outliers** – uses the **MAD (median absolute deviation)** method. It's similar to using
+   standard deviation, but the median isn't dragged around by extreme prices, so one £5,000 listing
+   doesn't wreck the average.
+4. **Estimate prices** – at three levels: by model, by model + storage, and by model + storage + colour
+   (only when there are enough listings in a group to be meaningful).
+
+The result is saved to `output/mad_analysis.json`, including the method, the groups, which listings
+were flagged as outliers and the final estimates.
+
+## Dashboard
+
+```powershell
+streamlit run app.py
+```
+
+Filter by model, storage, colour, condition and price, search listings, see price distributions and
+trends over time, and export the filtered data to CSV. The `Dockerfile` packages the dashboard for
+Google Cloud Run.
+
+## Running it
+
+Needs Python 3.12+ and Google Cloud credentials with read access to the bucket.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+pip install -r requirements.txt
 gcloud auth application-default login
+
+python main.py                                   # analyse all data, save report locally
+python main.py --min-sample-size 5 --z-threshold 3.5
+python main.py --upload                          # also upload the report to Cloud Storage
 ```
 
-## Run
-
-To analyse and update all estimated market prices for model, model + colour, model + colour + storage):
+Tests:
 
 ```powershell
-python main.py
+python -m unittest discover tests
 ```
 
-Or constrain the source data while checking a new scraper run:
+## Project structure
 
-```powershell
-python main.py --snapshot 2026-09-11T19-50-03Z --min-sample-size 5 --z-threshold 3.5
+```
+src/load_data.py   reading scraper runs from Cloud Storage
+src/cleaning.py    filtering and de-duplicating listings
+src/mad.py         median absolute deviation + modified z-score
+src/analysis.py    grouping and price estimates
+main.py            command-line tool
+app.py             Streamlit dashboard
+tests/             unit tests for the statistics
 ```
 
+## What I learned
 
+- Why the median and MAD are better than mean and standard deviation for messy real-world prices
+- Building a data pipeline on top of cloud storage instead of local files
+- Turning analysis into something people can actually use with a dashboard
 
-The report is written to `output/mad_analysis.json`. It records exclusions,
-repeated observations, methodology, group median/MAD, outlier decisions, and
-three robust market-price estimate levels: `model`, `model_storage`, and
-`model_storage_colour`. The estimate is not presented as a true market price.
+## Next steps
 
-To update using all newly available scraper snapshots and publish the report
-back to the same bucket on GCP.
-
-```powershell
-python main.py --upload
-```
-
-This uploads an immutable report to `gs://BUCKET/analysis/TIMESTAMP/` and
-replaces `gs://BUCKET/analysis/latest/mad_analysis.json`. Uploading is opt-in;
-without `--upload`, the program only reads GCS and writes locally to mad_analysis.json :)
-
-## Interactive dashboard
-
-Run the Streamlit dashboard locally after installing requirements and authenticating with Google Cloud:
-
-```powershell
-gcloud auth application-default login
-streamlit run app.py
-```
-
-The sidebar lets you filter by iPhone model, storage, colour, condition and price, search listing titles or item IDs, and export filtered results to CSV. The dashboard includes price-distribution charts, historical snapshot trends and grouped price comparisons.
-
-
+- Use the same outlier function in the dashboard and the command-line tool (they currently differ slightly)
+- Store the data in a proper database (e.g. BigQuery or DuckDB) instead of JSON files
+- Train a simple model to predict a listing's price from its details
